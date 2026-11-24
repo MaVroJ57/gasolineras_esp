@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Gasolineras España · Precios de carburantes hoy</title>
+  <meta name="description" content="Mapa interactivo con los precios oficiales y actualizados de todas las gasolineras de España (datos del Ministerio para la Transición Ecológica).">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M18 50V16a4 4 0 0 1 4-4h14a4 4 0 0 1 4 4v34z' fill='%23fff'/%3E%3Crect x='22' y='17' width='14' height='10' rx='2' fill='%230f766e'/%3E%3Cpath d='M40 24l6 5v15a3 3 0 0 0 6 0V28l-6-8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+
+  <!-- Leaflet + MarkerCluster (CDN) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" crossorigin="">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- ============ PANEL LATERAL / INFERIOR ============ -->
+    <aside id="panel" class="panel" aria-label="Panel de búsqueda y resultados">
+      <header class="panel-head">
+        <div class="brand">
+          <span class="brand-logo" aria-hidden="true">⛽</span>
+          <div>
+            <h1>Gasolineras España</h1>
+            <p class="brand-sub">Precios oficiales de carburantes</p>
+          </div>
+        </div>
+        <button id="panelToggle" class="icon-btn panel-toggle" type="button" aria-expanded="true" aria-controls="panelBody" title="Mostrar/ocultar panel">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </header>
+
+      <div id="panelBody" class="panel-body">
+        <!-- Estado de los datos -->
+        <section class="card status-card" aria-live="polite">
+          <div class="status-row">
+            <div class="status-text">
+              <span class="label">Precios del</span>
+              <strong id="dataDate">Cargando…</strong>
+              <span id="dataSub" class="muted small">Conectando con el Ministerio…</span>
+            </div>
+            <button id="btnRefresh" class="btn btn-primary btn-sm" type="button" title="Descargar de nuevo los precios del Ministerio">
+              <svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Actualizar precios</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Carburante -->
+        <section class="block">
+          <h2 class="block-title">Carburante</h2>
+          <div id="fuelChips" class="chips" role="radiogroup" aria-label="Tipo de carburante"></div>
+        </section>
+
+        <!-- Búsqueda -->
+        <section class="block">
+          <h2 class="block-title">Buscar</h2>
+          <div class="search">
+            <svg class="search-ico" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <input id="searchInput" type="search" autocomplete="off" spellcheck="false"
+                   placeholder="Municipio, provincia, C.P. o estación"
+                   aria-label="Buscar por municipio, provincia, código postal o nombre de estación"
+                   role="combobox" aria-expanded="false" aria-controls="suggestions" aria-autocomplete="list">
+            <button id="searchClear" class="search-clear" type="button" title="Borrar búsqueda" hidden>✕</button>
+            <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
+          </div>
+          <div id="activeFilter" class="active-filter" hidden></div>
+
+          <div class="row-2">
+            <label class="field">
+              <span class="field-label">Marca / rótulo</span>
+              <select id="brandSelect"><option value="">Todas las marcas</option></select>
+            </label>
+            <label class="field">
+              <span class="field-label">Radio «cerca de mí»</span>
+              <select id="radiusSelect">
+                <option value="5">5 km</option>
+                <option value="10">10 km</option>
+              </select>
+            </label>
+          </div>
+
+          <button id="btnNear" class="btn btn-outline btn-block" type="button">
+            <svg class="ico" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <span>Gasolineras cerca de mí</span>
+          </button>
+
+          <div class="field">
+            <span class="field-label">Colorear según</span>
+            <div class="segmented" role="radiogroup" aria-label="Referencia para colorear">
+              <label><input type="radio" name="colorRef" value="nat" checked><span>Media nacional</span></label>
+              <label><input type="radio" name="colorRef" value="prov"><span>Su provincia</span></label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Estadísticas -->
+        <section class="stats" id="stats">
+          <div class="stat"><span class="stat-label">Media nacional</span><strong id="statAvg">–</strong></div>
+          <div class="stat"><span class="stat-label">Mín. / máx.</span><strong id="statRange">–</strong></div>
+          <div class="stat"><span class="stat-label">En pantalla</span><strong id="statArea">–</strong></div>
+        </section>
+
+        <!-- Top 10 -->
+        <section class="block">
+          <h2 class="block-title list-title">
+            <span>Las 10 más baratas en el mapa</span>
+            <span id="listFuel" class="pill"></span>
+          </h2>
+          <ol id="topList" class="top-list" aria-live="polite"></ol>
+        </section>
+
+        <footer class="panel-foot muted small">
+          Datos: <a href="https://geoportalgasolineras.es/" target="_blank" rel="noopener">Ministerio para la Transición Ecológica y el Reto Demográfico</a>.
+          Precios orientativos; confirma en la estación.
+        </footer>
+      </div>
+    </aside>
+
+    <!-- ============ MAPA ============ -->
+    <main class="map-wrap">
+      <div id="map" class="map" aria-label="Mapa de gasolineras"></div>
+      <div id="banner" class="banner" role="status" hidden>
+        <span id="bannerText"></span>
+        <button id="bannerClose" class="banner-close" type="button" aria-label="Cerrar aviso">✕</button>
+      </div>
+      <div id="markerProgress" class="marker-progress" hidden><span></span></div>
+      <div id="loader" class="loader" role="status">
+        <div class="loader-card">
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="loaderText">Preparando el mapa…</p>
+          <div class="progress"><div id="loaderBar" class="progress-bar"></div></div>
+          <p id="loaderSub" class="muted small">Descargando ~12 MB con los precios de todas las estaciones de España</p>
+          <button id="loaderRetry" class="btn btn-primary" type="button" hidden>Reintentar</button>
+        </div>
+      </div>
+      <div id="toast" class="toast" role="status" hidden></div>
+    </main>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
