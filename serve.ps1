@@ -3,9 +3,16 @@
 param([int]$Port = 8080, [string]$Root = $PSScriptRoot)
 
 $mime = @{
-  '.html' = 'text/html; charset=utf-8'; '.css' = 'text/css; charset=utf-8'
-  '.js' = 'application/javascript; charset=utf-8'; '.json' = 'application/json; charset=utf-8'
-  '.png' = 'image/png'; '.svg' = 'image/svg+xml'; '.ico' = 'image/x-icon'
+  '.html' = 'text/html; charset=utf-8'
+  '.css' = 'text/css; charset=utf-8'
+  '.js' = 'application/javascript; charset=utf-8'
+  '.json' = 'application/json; charset=utf-8'
+  '.webmanifest' = 'application/manifest+json; charset=utf-8'
+  '.xml' = 'application/xml; charset=utf-8'
+  '.txt' = 'text/plain; charset=utf-8'
+  '.png' = 'image/png'
+  '.svg' = 'image/svg+xml'
+  '.ico' = 'image/x-icon'
 }
 $rootFull = [IO.Path]::GetFullPath($Root)
 $listener = [System.Net.HttpListener]::new()
@@ -20,6 +27,9 @@ try {
       $rel = [Uri]::UnescapeDataString($req.Url.AbsolutePath.TrimStart('/'))
       if (-not $rel) { $rel = 'index.html' }
       $full = [IO.Path]::GetFullPath((Join-Path $rootFull $rel))
+      if ($full.StartsWith($rootFull) -and (Test-Path -LiteralPath $full -PathType Container)) {
+        $full = Join-Path $full 'index.html'
+      }
       if (-not $full.StartsWith($rootFull)) { $res.StatusCode = 403 }
       elseif (Test-Path -LiteralPath $full -PathType Leaf) {
         $bytes = [IO.File]::ReadAllBytes($full)

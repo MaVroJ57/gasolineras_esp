@@ -1,0 +1,21 @@
+{
+  "name": "Gasolineras España · Precios y Rutas",
+  "short_name": "Gasolineras",
+  "description": "Mapa interactivo con los precios oficiales de todas las gasolineras de España, buscador en ruta y calculadora de ahorro.",
+  "lang": "es-ES",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f766e",
+  "orientation": "any",
+  "categories": ["navigation", "travel", "utilities"],
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

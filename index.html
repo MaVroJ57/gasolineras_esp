@@ -4,10 +4,38 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <title>Gasolineras España · Precios de carburantes hoy</title>
-  <meta name="description" content="Mapa interactivo con los precios oficiales y actualizados de todas las gasolineras de España (datos del Ministerio para la Transición Ecológica).">
+  <title>Gasolineras España · Precios hoy, calculadora de desvío y rutas</title>
+  <meta name="description" content="Mapa interactivo actualizado a diario con los precios oficiales del Ministerio en todas las gasolineras de España. Calcula si te compensa desviarte por carretera y encuentra la más barata en tu ruta.">
   <meta name="theme-color" content="#0f766e">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M18 50V16a4 4 0 0 1 4-4h14a4 4 0 0 1 4 4v34z' fill='%23fff'/%3E%3Crect x='22' y='17' width='14' height='10' rx='2' fill='%230f766e'/%3E%3Cpath d='M40 24l6 5v15a3 3 0 0 0 6 0V28l-6-8' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Gasolineras">
+
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="es_ES">
+  <meta property="og:title" content="Gasolineras España · Precios hoy, desvío y rutas">
+  <meta property="og:description" content="Compara los precios oficiales de más de 11.500 gasolineras en España, calcula si compensa desviarte por carretera y encuentra la mejor parada en tu viaje.">
+
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="apple-touch-icon" href="icons/icon.svg">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Gasolineras España",
+    "applicationCategory": "TravelApplication",
+    "operatingSystem": "Web",
+    "inLanguage": "es-ES",
+    "isAccessibleForFree": true,
+    "description": "Mapa interactivo con los precios oficiales de carburantes en España, calculadora de ahorro por desvío real en carretera y buscador de gasolineras en ruta."
+  }
+  </script>
 
   <!-- Leaflet + MarkerCluster (CDN) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
@@ -17,104 +45,446 @@
 <body>
   <div id="app" class="app">
     <!-- ============ PANEL LATERAL / INFERIOR ============ -->
-    <aside id="panel" class="panel" aria-label="Panel de búsqueda y resultados">
+    <aside id="panel" class="panel" aria-label="Panel de herramientas y resultados">
       <header class="panel-head">
         <div class="brand">
-          <span class="brand-logo" aria-hidden="true">⛽</span>
-          <div>
+          <span class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v15"/><path d="M2 20h16"/><rect x="7" y="6" width="6" height="5" rx="1"/><path d="M16 10h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2v0a1 1 0 0 0 1-1V9.5a2 2 0 0 0-.6-1.4L20 5.7"/></svg>
+          </span>
+          <div class="brand-text">
             <h1>Gasolineras España</h1>
-            <p class="brand-sub">Precios oficiales de carburantes</p>
+            <p class="brand-sub">Precios oficiales del Ministerio</p>
           </div>
         </div>
-        <button id="panelToggle" class="icon-btn panel-toggle" type="button" aria-expanded="true" aria-controls="panelBody" title="Mostrar/ocultar panel">
-          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
+        <div class="head-actions">
+          <button id="btnInstall" class="btn-install" type="button" hidden title="Instalar aplicación en este dispositivo">Instalar</button>
+          <button id="panelToggle" class="icon-btn panel-toggle" type="button" aria-expanded="true" aria-controls="panelBody" title="Mostrar/ocultar panel">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
       </header>
 
-      <div id="panelBody" class="panel-body">
-        <!-- Estado de los datos -->
-        <section class="card status-card" aria-live="polite">
-          <div class="status-row">
-            <div class="status-text">
-              <span class="label">Precios del</span>
-              <strong id="dataDate">Cargando…</strong>
-              <span id="dataSub" class="muted small">Conectando con el Ministerio…</span>
-            </div>
-            <button id="btnRefresh" class="btn btn-primary btn-sm" type="button" title="Descargar de nuevo los precios del Ministerio">
-              <svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span>Actualizar precios</span>
-            </button>
-          </div>
-        </section>
-
-        <!-- Carburante -->
-        <section class="block">
-          <h2 class="block-title">Carburante</h2>
-          <div id="fuelChips" class="chips" role="radiogroup" aria-label="Tipo de carburante"></div>
-        </section>
-
-        <!-- Búsqueda -->
-        <section class="block">
-          <h2 class="block-title">Buscar</h2>
-          <div class="search">
-            <svg class="search-ico" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-            <input id="searchInput" type="search" autocomplete="off" spellcheck="false"
-                   placeholder="Municipio, provincia, C.P. o estación"
-                   aria-label="Buscar por municipio, provincia, código postal o nombre de estación"
-                   role="combobox" aria-expanded="false" aria-controls="suggestions" aria-autocomplete="list">
-            <button id="searchClear" class="search-clear" type="button" title="Borrar búsqueda" hidden>✕</button>
-            <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
-          </div>
-          <div id="activeFilter" class="active-filter" hidden></div>
-
-          <div class="row-2">
-            <label class="field">
-              <span class="field-label">Marca / rótulo</span>
-              <select id="brandSelect"><option value="">Todas las marcas</option></select>
-            </label>
-            <label class="field">
-              <span class="field-label">Radio «cerca de mí»</span>
-              <select id="radiusSelect">
-                <option value="5">5 km</option>
-                <option value="10">10 km</option>
-              </select>
-            </label>
-          </div>
-
-          <button id="btnNear" class="btn btn-outline btn-block" type="button">
-            <svg class="ico" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-            <span>Gasolineras cerca de mí</span>
+      <!-- Navegación principal limpia -->
+      <div class="tabs-shell">
+        <nav class="tabs" role="tablist" aria-label="Secciones de la aplicación">
+          <button class="tab active" type="button" role="tab" id="tab-explore" aria-selected="true" aria-controls="view-explore" data-tab="explore">
+            <svg class="tab-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            <span>Explorar</span>
           </button>
+          <button class="tab" type="button" role="tab" id="tab-calc" aria-selected="false" aria-controls="view-calc" data-tab="calc">
+            <svg class="tab-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="10" y2="11"/><line x1="14" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="10" y2="15"/><line x1="14" y1="15" x2="16" y2="15"/><line x1="8" y1="19" x2="16" y2="19"/></svg>
+            <span>¿Compensa?</span>
+          </button>
+          <button class="tab" type="button" role="tab" id="tab-route" aria-selected="false" aria-controls="view-route" data-tab="route">
+            <svg class="tab-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+            <span>En ruta</span>
+          </button>
+          <button class="tab" type="button" role="tab" id="tab-guide" aria-selected="false" aria-controls="view-guide" data-tab="guide">
+            <svg class="tab-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span>Guía</span>
+          </button>
+        </nav>
+      </div>
 
-          <div class="field">
-            <span class="field-label">Colorear según</span>
-            <div class="segmented" role="radiogroup" aria-label="Referencia para colorear">
-              <label><input type="radio" name="colorRef" value="nat" checked><span>Media nacional</span></label>
-              <label><input type="radio" name="colorRef" value="prov"><span>Su provincia</span></label>
+      <div id="panelBody" class="panel-body">
+
+        <!-- ==================== VISTA 1: EXPLORAR ==================== -->
+        <div id="view-explore" class="tab-view" role="tabpanel" aria-labelledby="tab-explore">
+          <!-- Tira compacta de estado oficial -->
+          <section class="status-strip" aria-live="polite">
+            <div class="status-meta">
+              <span class="status-dot" aria-hidden="true"></span>
+              <div class="status-text">
+                <strong id="dataDate">Cargando…</strong>
+                <span id="dataSub" class="muted tiny">Conectando con el Ministerio…</span>
+              </div>
             </div>
+            <button id="btnRefresh" class="btn-refresh" type="button" title="Descargar de nuevo los precios del Ministerio">
+              <svg class="ico" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Actualizar</span>
+            </button>
+          </section>
+
+          <!-- Buscador + acciones rápidas (cerca de mí / filtros) -->
+          <section class="block">
+            <div class="search">
+              <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              <input id="searchInput" type="search" autocomplete="off" spellcheck="false"
+                     placeholder="Busca municipio, provincia, C.P. o estación…"
+                     aria-label="Buscar por municipio, provincia, código postal o nombre de estación"
+                     role="combobox" aria-expanded="false" aria-controls="suggestions" aria-autocomplete="list">
+              <button id="searchClear" class="search-clear" type="button" title="Borrar búsqueda" hidden>✕</button>
+              <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
+            </div>
+            <div id="activeFilter" class="active-filter" hidden></div>
+
+            <div class="action-bar">
+              <button id="btnNear" class="btn btn-primary btn-sm" type="button" style="flex:1">
+                <svg class="ico" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span>Cerca de mí</span>
+              </button>
+              <button id="btnFiltersToggle" class="btn btn-soft btn-sm" type="button" aria-expanded="false" aria-controls="filtersDrawer">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+                <span>Filtros</span>
+                <span id="filtersDot" class="filter-dot" hidden></span>
+              </button>
+            </div>
+
+            <!-- Panel desplegable de filtros avanzados (Marca, radio, referencia color) -->
+            <div id="filtersDrawer" class="card filters-drawer" hidden>
+              <div class="row-2">
+                <label class="field">
+                  <span class="field-label">Marca / rótulo</span>
+                  <select id="brandSelect"><option value="">Todas las marcas</option></select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Radio «cerca de mí»</span>
+                  <select id="radiusSelect">
+                    <option value="5">5 km</option>
+                    <option value="10">10 km</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field">
+                <span class="field-label">Colorear pines según</span>
+                <div class="segmented" role="radiogroup" aria-label="Referencia para colorear">
+                  <label><input type="radio" name="colorRef" value="nat" checked><span>Media nacional</span></label>
+                  <label><input type="radio" name="colorRef" value="prov"><span>Su provincia</span></label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Carburante -->
+          <section class="block">
+            <h2 class="block-title">Carburante</h2>
+            <div id="fuelChips" class="chips" role="radiogroup" aria-label="Tipo de carburante"></div>
+          </section>
+
+          <!-- Estadísticas compactas -->
+          <section class="stats" id="stats">
+            <div class="stat"><span class="stat-label">Media nacional</span><strong id="statAvg">–</strong></div>
+            <div class="stat"><span class="stat-label">Mín. / máx.</span><strong id="statRange">–</strong></div>
+            <div class="stat"><span class="stat-label">En pantalla</span><strong id="statArea">–</strong></div>
+          </section>
+
+          <!-- Top 10 visible desde el primer vistazo -->
+          <section class="block">
+            <h2 class="block-title list-title">
+              <span>Las 10 más baratas en el mapa</span>
+              <span id="listFuel" class="pill"></span>
+            </h2>
+            <ol id="topList" class="top-list" aria-live="polite"></ol>
+          </section>
+
+          <footer class="panel-foot muted small">
+            Datos: <a href="https://geoportalgasolineras.es/" target="_blank" rel="noopener">MITECO</a> ·
+            Mapas: <a href="https://www.ign.es/" target="_blank" rel="noopener">IGN España (CC BY 4.0)</a> ·
+            <button type="button" class="link-btn" data-goto-tab="guide">Provincias y legal</button>
+          </footer>
+        </div>
+
+        <!-- ==================== VISTA 2: ¿COMPENSA DESVIARSE? ==================== -->
+        <div id="view-calc" class="tab-view" role="tabpanel" aria-labelledby="tab-calc" hidden>
+          <div class="fuel-bar">
+            <span class="fuel-bar-label">Carburante</span>
+            <select id="calcFuelSelect" class="select-compact" aria-label="Cambiar carburante"></select>
           </div>
-        </section>
 
-        <!-- Estadísticas -->
-        <section class="stats" id="stats">
-          <div class="stat"><span class="stat-label">Media nacional</span><strong id="statAvg">–</strong></div>
-          <div class="stat"><span class="stat-label">Mín. / máx.</span><strong id="statRange">–</strong></div>
-          <div class="stat"><span class="stat-label">En pantalla</span><strong id="statArea">–</strong></div>
-        </section>
+          <div class="segmented" role="tablist" aria-label="Modo de calculadora">
+            <label><input type="radio" name="calcMode" value="compare" checked><span>Comparar desvío</span></label>
+            <label><input type="radio" name="calcMode" value="best"><span>Mejor opción real</span></label>
+          </div>
 
-        <!-- Top 10 -->
-        <section class="block">
-          <h2 class="block-title list-title">
-            <span>Las 10 más baratas en el mapa</span>
-            <span id="listFuel" class="pill"></span>
-          </h2>
-          <ol id="topList" class="top-list" aria-live="polite"></ol>
-        </section>
+          <!-- Tarjeta de vehículo / consumo homologado -->
+          <div class="car-banner" id="calcCarBanner">
+            <div class="car-banner-info">
+              <span class="car-ico-wrap" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14M6 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm14 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM3 12l2-5a2 2 0 0 1 1.9-1.3h10.2A2 2 0 0 1 19 7l2 5v4H3v-4Z"/></svg>
+              </span>
+              <div class="car-banner-text">
+                <strong class="car-model-label">Consumo manual</strong>
+                <span class="muted tiny car-model-sub">¿No sabes cuánto gasta tu coche?</span>
+              </div>
+            </div>
+            <button type="button" class="btn btn-soft btn-xs" data-open-car-modal>Elegir coche</button>
+          </div>
 
-        <footer class="panel-foot muted small">
-          Datos: <a href="https://geoportalgasolineras.es/" target="_blank" rel="noopener">Ministerio para la Transición Ecológica y el Reto Demográfico</a>.
-          Precios orientativos; confirma en la estación.
-        </footer>
+          <!-- Submodo 1: Comparar A vs B -->
+          <div id="calcCompareView" class="block">
+            <section class="card calc-form">
+              <p class="section-intro">Comprueba si el ahorro en surtidor compensa el combustible del desplazamiento <strong>por carretera</strong>.</p>
+
+              <div class="row-2">
+                <label class="field">
+                  <span class="field-label">Estación cercana</span>
+                  <div class="input-unit">
+                    <input id="calcPriceA" type="number" min="0.5" max="5" step="0.001" value="1.589" class="num-input">
+                    <span class="unit-tag">€/l</span>
+                  </div>
+                  <span id="calcNameA" class="muted tiny">Estación habitual</span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Estación más barata</span>
+                  <div class="input-unit">
+                    <input id="calcPriceB" type="number" min="0.5" max="5" step="0.001" value="1.429" class="num-input">
+                    <span class="unit-tag">€/l</span>
+                  </div>
+                  <span id="calcNameB" class="muted tiny">Con desvío</span>
+                </label>
+              </div>
+
+              <div class="row-2">
+                <label class="field">
+                  <span class="field-label">Distancia extra</span>
+                  <div class="input-unit">
+                    <input id="calcKm" type="number" min="0.1" max="150" step="0.1" value="6" class="num-input">
+                    <span class="unit-tag">km</span>
+                  </div>
+                  <span id="calcRoadBadge" class="muted tiny">Manual o desde el mapa</span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Litros a repostar</span>
+                  <div class="input-unit">
+                    <input id="calcLiters" type="number" min="1" max="500" step="1" value="50" class="num-input">
+                    <span class="unit-tag">L</span>
+                  </div>
+                </label>
+              </div>
+
+              <div class="row-2">
+                <label class="field">
+                  <span class="field-label">Consumo medio</span>
+                  <div class="input-unit">
+                    <input id="calcCons" type="number" min="0.5" max="200" step="0.1" value="6.5" class="num-input">
+                    <span class="unit-tag">L/100</span>
+                  </div>
+                </label>
+                <div class="field check-col">
+                  <label class="check"><input id="calcRoundTrip" type="checkbox" checked><span>Ida y vuelta</span></label>
+                  <label class="check"><input id="calcWear" type="checkbox"><span>Desgaste (+0,08 €/km)</span></label>
+                </div>
+              </div>
+
+              <div class="calc-presets">
+                <button id="btnCalcFillNational" class="chip-btn" type="button">Media / mín. hoy</button>
+                <button id="btnCalcSwap" class="chip-btn" type="button">Intercambiar A/B</button>
+                <button id="btnClearDetourLine" class="chip-btn" type="button" hidden>Quitar línea</button>
+              </div>
+            </section>
+
+            <section id="calcVerdict" class="verdict" aria-live="polite"></section>
+
+            <p class="muted small tip-line">
+              Toca cualquier gasolinera del mapa y pulsa <strong>«¿Compensa?»</strong> en su ficha para medir la distancia real por carretera automáticamente.
+            </p>
+          </div>
+
+          <!-- Submodo 2: Ranking coste real total por carretera -->
+          <div id="calcBestView" class="block" hidden>
+            <section class="card calc-form">
+              <p class="section-intro">Calcula el <strong>coste real total</strong> (depósito + ida y vuelta <strong>por carretera</strong>) de las gasolineras de tu zona.</p>
+
+              <div class="field">
+                <span class="field-label">Punto de partida</span>
+                <div class="input-with-actions">
+                  <div class="search">
+                    <input id="bestOrigin" type="search" autocomplete="off" spellcheck="false" placeholder="Municipio, C.P. o usa GPS">
+                    <ul id="bestOriginSg" class="suggestions" role="listbox" hidden></ul>
+                  </div>
+                  <button id="btnBestGeo" class="mini-btn" type="button" title="Mi ubicación actual" aria-label="Mi ubicación actual">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="12" cy="12" r="8"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
+                  </button>
+                  <button id="btnBestCenter" class="mini-btn" type="button" title="Usar centro actual del mapa" aria-label="Usar centro actual del mapa">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="row-3">
+                <label class="field">
+                  <span class="field-label">Radio</span>
+                  <select id="bestRadius">
+                    <option value="5">5 km</option>
+                    <option value="10" selected>10 km</option>
+                    <option value="15">15 km</option>
+                    <option value="25">25 km</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Litros</span>
+                  <div class="input-unit">
+                    <input id="bestLiters" type="number" min="1" max="500" step="1" value="50" class="num-input">
+                    <span class="unit-tag">L</span>
+                  </div>
+                </label>
+                <label class="field">
+                  <span class="field-label">Consumo</span>
+                  <div class="input-unit">
+                    <input id="bestCons" type="number" min="0.5" max="200" step="0.1" value="6.5" class="num-input">
+                    <span class="unit-tag">L</span>
+                  </div>
+                </label>
+              </div>
+
+              <label class="check"><input id="bestWear" type="checkbox"><span>Incluir desgaste del vehículo (+0,08 €/km ida y vuelta)</span></label>
+              <button id="btnCalcBest" class="btn btn-primary btn-block" type="button">Calcular mejor opción por carretera</button>
+            </section>
+
+            <section id="bestSummary" class="card summary-card" hidden></section>
+            <ol id="bestList" class="top-list"></ol>
+          </div>
+        </div>
+
+        <!-- ==================== VISTA 3: EN RUTA ==================== -->
+        <div id="view-route" class="tab-view" role="tabpanel" aria-labelledby="tab-route" hidden>
+          <div class="fuel-bar">
+            <span class="fuel-bar-label">Carburante</span>
+            <select id="routeFuelSelect" class="select-compact" aria-label="Cambiar carburante"></select>
+          </div>
+
+          <section class="card route-form">
+            <p class="section-intro">Encuentra las gasolineras más baratas a lo largo de tu viaje sin salirte demasiado de la ruta.</p>
+
+            <div class="field">
+              <span class="field-label">Origen</span>
+              <div class="input-with-actions">
+                <div class="search">
+                  <input id="routeFrom" type="search" autocomplete="off" spellcheck="false" placeholder="Ciudad, municipio o C.P.">
+                  <ul id="routeFromSg" class="suggestions" role="listbox" hidden></ul>
+                </div>
+                <button id="btnRouteGeo" class="mini-btn" type="button" title="Usar mi ubicación actual" aria-label="Usar mi ubicación actual">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="12" cy="12" r="8"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
+                </button>
+                <button id="btnRoutePickFrom" class="mini-btn" type="button" title="Elegir origen tocando el mapa" aria-label="Elegir origen en el mapa">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="swap-row">
+              <button id="btnRouteSwap" class="swap-btn" type="button" title="Intercambiar origen y destino">⇅ Intercambiar</button>
+            </div>
+
+            <div class="field">
+              <span class="field-label">Destino</span>
+              <div class="input-with-actions">
+                <div class="search">
+                  <input id="routeTo" type="search" autocomplete="off" spellcheck="false" placeholder="Ciudad, municipio o C.P.">
+                  <ul id="routeToSg" class="suggestions" role="listbox" hidden></ul>
+                </div>
+                <button id="btnRoutePickTo" class="mini-btn" type="button" title="Elegir destino tocando el mapa" aria-label="Elegir destino en el mapa">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="row-2">
+              <label class="field">
+                <span class="field-label">Desvío máximo</span>
+                <select id="routeMaxDetour">
+                  <option value="2">Hasta 2 km</option>
+                  <option value="5" selected>Hasta 5 km</option>
+                  <option value="10">Hasta 10 km</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Ordenar por</span>
+                <select id="routeSort">
+                  <option value="net">Coste real (con desvío)</option>
+                  <option value="price">Precio más bajo / l</option>
+                  <option value="km">Orden del viaje (km)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="row-2">
+              <label class="field">
+                <span class="field-label">Litros a repostar</span>
+                <div class="input-unit">
+                  <input id="routeLiters" type="number" min="1" max="500" step="1" value="50" class="num-input">
+                  <span class="unit-tag">L</span>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">Consumo medio</span>
+                <div class="input-unit">
+                  <input id="routeCons" type="number" min="0.5" max="200" step="0.1" value="6.5" class="num-input">
+                  <span class="unit-tag">L/100</span>
+                </div>
+              </label>
+            </div>
+
+            <div class="car-inline-row">
+              <span class="muted tiny car-model-inline">Consumo manual · 6,5 L/100 km</span>
+              <button type="button" class="link-btn small" data-open-car-modal>Elegir coche</button>
+            </div>
+
+            <div class="btn-row">
+              <button id="btnCalcRoute" class="btn btn-primary" type="button" style="flex:1">Buscar en ruta</button>
+              <button id="btnClearRoute" class="btn btn-ghost" type="button" hidden>Limpiar</button>
+            </div>
+            <p id="routePickHint" class="pick-hint" hidden></p>
+          </section>
+
+          <section id="routeSummary" class="card summary-card" hidden></section>
+
+          <section id="routeResultsBlock" class="block" hidden>
+            <div class="block-title list-title">
+              <span>Mejores paradas en ruta</span>
+              <span id="routeCountPill" class="pill"></span>
+            </div>
+            <div class="segmented segmented-4" id="routeLegFilter" role="radiogroup" aria-label="Tramo del viaje">
+              <label><input type="radio" name="routeLeg" value="all" checked><span>Toda</span></label>
+              <label><input type="radio" name="routeLeg" value="1"><span>Inicio</span></label>
+              <label><input type="radio" name="routeLeg" value="2"><span>Mitad</span></label>
+              <label><input type="radio" name="routeLeg" value="3"><span>Final</span></label>
+            </div>
+            <ol id="routeList" class="top-list"></ol>
+          </section>
+
+          <section id="routeEmpty" class="card muted small">
+            <strong>Truco:</strong> prueba por ejemplo <em>Madrid → Valencia</em> o <em>Sevilla → Málaga</em>. También puedes pulsar el icono de chincheta para marcar cualquier punto en el mapa.
+          </section>
+        </div>
+
+        <!-- ==================== VISTA 4: GUÍA, PROVINCIAS Y LEGAL ==================== -->
+        <div id="view-guide" class="tab-view" role="tabpanel" aria-labelledby="tab-guide" hidden>
+          <section class="block">
+            <div class="block-title list-title">
+              <span>Precios hoy por provincia</span>
+              <a class="small" href="provincias/" id="allProvsLink">Ver páginas SEO ↗</a>
+            </div>
+            <input id="provFilter" type="search" class="num-input" placeholder="Filtrar provincia (ej. Madrid, Valencia…)">
+            <div id="provGrid" class="prov-grid"></div>
+          </section>
+
+          <section class="card editorial">
+            <h3>Cómo ahorrar hasta 15 € por depósito</h3>
+            <ul>
+              <li><strong>Evita las áreas de servicio en autopista:</strong> desviarte solo 2–3 km a una salida urbana o polígono suele ahorrar entre 0,15 € y 0,25 €/l. Usa la pestaña <strong>En ruta</strong> para encontrarlas.</li>
+              <li><strong>Calcula siempre el coste neto por carretera:</strong> desviarte 10 km solo merece la pena si llenas el depósito (40–60 L) y la diferencia supera unos 0,08 €/l. Compruébalo en <strong>¿Compensa?</strong>.</li>
+              <li><strong>Mismo combustible base:</strong> en España todo el carburante cumple la normativa europea EN 228 / EN 590 (red logística de Exolum); la diferencia está principalmente en aditivos y costes operativos.</li>
+              <li><strong>Mejor día para repostar:</strong> históricamente los lunes suelen registrar precios ligeramente más bajos que vísperas de festivos y fines de semana.</li>
+            </ul>
+          </section>
+
+          <section class="card editorial">
+            <h3>Usar como app en tu móvil</h3>
+            <p class="small">Esta web es instalable (PWA) y guarda los precios del día en tu dispositivo para abrir al instante.</p>
+            <button id="btnInstallGuide" class="btn btn-outline btn-sm" type="button" hidden>Instalar aplicación ahora</button>
+            <p id="installManualHint" class="muted small">En Android (Chrome): menú <strong>⋮ → Instalar aplicación</strong>. En iPhone (Safari): botón <strong>Compartir → Añadir a pantalla de inicio</strong>.</p>
+          </section>
+
+          <section class="card editorial">
+            <h3>Fuentes, licencias y aviso legal</h3>
+            <p class="small"><strong>Datos de precios:</strong> descargados directamente desde el servicio REST público del <a href="https://geoportalgasolineras.es/" target="_blank" rel="noopener">Ministerio para la Transición Ecológica y el Reto Demográfico (MITECO)</a>. Son precios orientativos comunicados por las estaciones; confirma siempre el importe en el monolito.</p>
+            <p class="small"><strong>Cartografía y rutas:</strong> mapas base e imágenes aéreas del <a href="https://www.ign.es/" target="_blank" rel="noopener">Instituto Geográfico Nacional (IGN España)</a> bajo licencia abierta <strong>CC BY 4.0</strong> (apta para uso personal y comercial). Distancias por carretera y rutas mediante <a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a> sobre datos de OpenStreetMap.</p>
+            <p class="small"><strong>Consumos homologados:</strong> los consumos de vehículos corresponden a valores combinados orientativos WLTP; el consumo real depende del estilo de conducción, tráfico y carga.</p>
+            <p class="small"><strong>Privacidad y cookies:</strong> esta aplicación guarda únicamente los precios diarios (IndexedDB) y tus preferencias (localStorage) en tu navegador. Tu ubicación GPS no se envía a ningún servidor propio.</p>
+          </section>
+        </div>
+
       </div>
     </aside>
 
@@ -137,6 +507,44 @@
       </div>
       <div id="toast" class="toast" role="status" hidden></div>
     </main>
+  </div>
+
+  <!-- ============ MODAL: SELECTOR DE MODELO DE COCHE (WLTP) ============ -->
+  <div id="carModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="carModalTitle" hidden>
+    <div class="modal-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="carModalTitle">Elige tu coche</h2>
+          <p class="muted small" style="margin:2px 0 0">Más de 200 modelos con consumo homologado WLTP</p>
+        </div>
+        <button id="carModalClose" class="modal-close" type="button" aria-label="Cerrar">✕</button>
+      </header>
+      <div class="modal-controls">
+        <div class="car-search-row">
+          <input id="carSearch" type="search" class="num-input" autocomplete="off" placeholder="Busca modelo o motor (ej. Corolla, Ibiza, Golf, 208…)">
+          <select id="carBrandFilter" aria-label="Filtrar por marca" class="car-brand-select">
+            <option value="">Todas las marcas</option>
+          </select>
+        </div>
+        <div id="carTypeFilters" class="car-pills" role="group" aria-label="Filtrar por tipo de motor">
+          <button type="button" class="car-pill active" data-car-type="all">Todos</button>
+          <button type="button" class="car-pill" data-car-type="Gasolina">Gasolina</button>
+          <button type="button" class="car-pill" data-car-type="Diésel">Diésel</button>
+          <button type="button" class="car-pill" data-car-type="Híbrido">Híbrido</button>
+          <button type="button" class="car-pill" data-car-type="GLP">GLP</button>
+          <button type="button" class="car-pill" data-car-type="Genérico">Por tipo</button>
+        </div>
+        <div class="car-meta-row">
+          <label class="check"><input id="carApplyTank" type="checkbox"><span>Ajustar también litros al depósito</span></label>
+          <span id="carCount" class="muted tiny"></span>
+        </div>
+      </div>
+      <div id="carList" class="car-list" role="listbox" aria-label="Lista de coches"></div>
+      <footer class="modal-foot">
+        <button id="carClearModel" type="button" class="btn btn-ghost btn-sm">Usar consumo manual</button>
+        <span class="muted tiny">Consumo combinado WLTP orientativo</span>
+      </footer>
+    </div>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
