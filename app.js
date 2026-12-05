@@ -9,7 +9,14 @@
   'use strict';
 
   // ---------------------------------------------------------------- Config
-  const API_URL = 'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/';
+  // Endpoints oficiales del Ministerio (orden de prioridad con respaldo automático):
+  // 1) energia.serviciosmin.gob.es (oficial actual en datos.gob.es)
+  // 2) sedeaplicaciones.minetur.gob.es (espejo histórico; a veces devuelve 503)
+  const API_URLS = [
+    'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/',
+    'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/',
+  ];
+  const API_HIST_BASE = 'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestresHist/';
   const OSRM_ROUTE_URL = 'https://router.project-osrm.org/route/v1/driving/';
   const OSRM_TABLE_URL = 'https://router.project-osrm.org/table/v1/driving/';
   const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search?format=json&countrycodes=es&limit=1&q=';
@@ -18,6 +25,7 @@
   const STORE = 'datasets';
   const CACHE_KEY = 'latest';
   const PREFS_KEY = 'gasolineras-espana:prefs';
+  const FAVS_KEY = 'gasolineras-espana:favs';
   const SPAIN_CENTER = [40.4168, -3.7038];
   const SPAIN_ZOOM = 6;
   const LABEL_ZOOM = 13;
@@ -425,6 +433,8 @@
     carModel: savedCar,
     tab: 'explore',
     brand: '',
+    onlyOpen: false,
+    favs: new Set(loadFavs()),
     filter: null,
     markers: new Map(),
     visible: [],
@@ -433,9 +443,6 @@
     brands: [],
     user: null,
     loading: false,
-    // Distancia real por carretera activa en "¿Compensa? -> Comparar"
-    calcRoad: null,       // {oneWayKm, backKm, roundTripKm, oneWayMin, approx}
-    calcStations: 'national', // 'national' | { a, b } | null
     route: {
       from: null,
       to: null,
@@ -536,6 +543,121 @@
   function loadPrefs() {
     try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; }
   }
+  function loadFavs() {
+    try {
+      const a = JSON.parse(localStorage.getItem(FAVS_KEY));
+      return Array.isArray(a) ? a.map(String) : [];
+    } catch { return []; }
+  }
+  function saveFavs() {
+    try { localStorage.setItem(FAVS_KEY, JSON.stringify([...state.favs])); } catch { /* modo privado */ }
+  }
+
+  // ---------------------------------------------------------------- Parser de horarios MITECO ("Abierta ahora")
+  const DAY_IDX = { L: 0, M: 1, X: 2, J: 3, V: 4, S: 5, D: 6 };
+
+  function parseSchedule(raw) {
+    const str = (raw || '').trim();
+    if (!str) return { parsed: false, is24h: false, days: null };
+    const blocks = str.split(';').map(x => x.trim()).filter(Boolean);
+    const days = Array.from({ length: 7 }, () => []);
+    let parsedAny = false;
+
+    for (const blk of blocks) {
+      const m = /^([LMXJVSD,\-\s]+):\s*(.+)$/i.exec(blk);
+      if (!m) continue;
+      const daySpec = m[1].toUpperCase().replace(/\s+/g, '');
+      const timeSpec = m[2].trim().toUpperCase();
+
+      // Resolver días a los que aplica el bloque
+      const targetDays = new Set();
+      // Caso conocido en MITECO: un único bloque "L: ..." sin más días equivale a L-D
+      if (blocks.length === 1 && daySpec === 'L') {
+        for (let d = 0; d < 7; d++) targetDays.add(d);
+      } else {
+        for (const part of daySpec.split(',')) {
+          const rm = /^([LMXJVSD])-([LMXJVSD])$/.exec(part);
+          if (rm) {
+            let d = DAY_IDX[rm[1]], end = DAY_IDX[rm[2]];
+            for (let k = 0; k < 7; k++) {
+              targetDays.add(d);
+              if (d === end) break;
+              d = (d + 1) % 7;
+            }
+          } else if (DAY_IDX[part] !== undefined) {
+            targetDays.add(DAY_IDX[part]);
+          }
+        }
+      }
+      if (!targetDays.size) continue;
+
+      // Resolver franjas horarias
+      const ranges = [];
+      if (/24\s*H/.test(timeSpec)) {
+        ranges.push([0, 1440]);
+      } else {
+        const re = /(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g;
+        let tm;
+        while ((tm = re.exec(timeSpec)) !== null) {
+          const sMin = Number(tm[1]) * 60 + Number(tm[2]);
+          let eMin = Number(tm[3]) * 60 + Number(tm[4]);
+          if (eMin === 0 && sMin > 0) eMin = 1440;
+          if (eMin === 1439 && sMin === 0) eMin = 1440;
+          ranges.push([sMin, eMin]);
+        }
+      }
+      if (!ranges.length) continue;
+      parsedAny = true;
+
+      for (const d of targetDays) {
+        for (const [sMin, eMin] of ranges) {
+          if (eMin >= sMin) {
+            days[d].push([sMin, eMin]);
+          } else {
+            // Cruza medianoche (ej. 06:00-02:00)
+            days[d].push([sMin, 1440]);
+            days[(d + 1) % 7].push([0, eMin]);
+          }
+        }
+      }
+    }
+
+    if (!parsedAny) return { parsed: false, is24h: false, days: null };
+    const is24h = days.every(r => r.some(([a, b]) => a <= 0 && b >= 1439));
+    return { parsed: true, is24h, days };
+  }
+
+  function fmtMin(m) {
+    if (m >= 1440) return '00:00';
+    return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  }
+
+  function getOpenStatus(s, now = new Date()) {
+    const sc = s.schedule;
+    if (!sc || !sc.parsed) return { state: 'unknown', is24h: false, label: '' };
+    if (sc.is24h) return { state: 'open', is24h: true, label: 'Abierta 24 h' };
+    const dayIdx = (now.getDay() + 6) % 7; // 0 = Lunes .. 6 = Domingo
+    const cur = now.getHours() * 60 + now.getMinutes();
+    const ranges = sc.days[dayIdx];
+    for (const [a, b] of ranges) {
+      if (cur >= a && cur < b) {
+        const left = b - cur;
+        if (b >= 1439 && sc.days[(dayIdx + 1) % 7].some(([na]) => na === 0)) {
+          return { state: 'open', is24h: false, label: 'Abierta ahora' };
+        }
+        return {
+          state: 'open',
+          is24h: false,
+          label: left <= 30 ? `Cierra pronto (${fmtMin(b)})` : `Abierta · cierra ${fmtMin(b)}`,
+        };
+      }
+    }
+    return { state: 'closed', is24h: false, label: 'Cerrada ahora' };
+  }
+
+  function isOpenNow(s, now = new Date()) {
+    return getOpenStatus(s, now).state === 'open';
+  }
   function savePrefs() {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
@@ -604,17 +726,17 @@
     });
   }
 
-  // ---------------------------------------------------------------- Descarga MITECO
-  async function downloadDataset(onProgress) {
+  // ---------------------------------------------------------------- Descarga MITECO (con respaldo automático)
+  async function fetchSingleDataset(url, onProgress, timeoutMs) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(API_URL, {
+      const res = await fetch(url, {
         headers: { Accept: 'application/json' },
         cache: 'no-store',
         signal: ctrl.signal,
       });
-      if (!res.ok) throw new Error(`El Ministerio respondió HTTP ${res.status}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       let text;
       const total = Number(res.headers.get('Content-Length')) || 0;
@@ -636,10 +758,10 @@
 
       const json = JSON.parse(text);
       if (!json || !Array.isArray(json.ListaEESSPrecio) || !json.ListaEESSPrecio.length) {
-        throw new Error('Respuesta del Ministerio sin estaciones');
+        throw new Error('Respuesta sin estaciones');
       }
       if (json.ResultadoConsulta && json.ResultadoConsulta !== 'OK') {
-        throw new Error(`Resultado de la consulta: ${json.ResultadoConsulta}`);
+        throw new Error(`Resultado: ${json.ResultadoConsulta}`);
       }
       const now = new Date();
       return {
@@ -654,11 +776,28 @@
         data: json,
       };
     } catch (err) {
-      if (err.name === 'AbortError') throw new Error('Tiempo de espera agotado al descargar los precios');
+      if (err.name === 'AbortError') throw new Error('Tiempo de espera agotado');
       throw err;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function downloadDataset(onProgress) {
+    const yest = new Date(Date.now() - 86400000);
+    const yestStr = `${pad(yest.getDate())}-${pad(yest.getMonth() + 1)}-${yest.getFullYear()}`;
+    const candidates = [...API_URLS, `${API_HIST_BASE}${yestStr}`];
+    let lastErr = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const url = candidates[i];
+      try {
+        return await fetchSingleDataset(url, onProgress, i === 0 ? FETCH_TIMEOUT_MS : 35000);
+      } catch (err) {
+        lastErr = err;
+        console.warn(`[gasolineras] Falló ${url}:`, err.message || err);
+      }
+    }
+    throw lastErr || new Error('No se pudo contactar con el Ministerio');
   }
 
   // ---------------------------------------------------------------- Normalización
@@ -707,6 +846,7 @@
         provSlug: slugify(provName),
         cp: (r['C.P.'] || '').trim(),
         horario: (r['Horario'] || '').trim(),
+        schedule: parseSchedule(r['Horario']),
         margen: r['Margen'],
         venta: r['Tipo Venta'],
         prices,
@@ -867,11 +1007,14 @@
     });
 
     map.on('popupopen', (e) => {
-      const btn = e.popup.getElement()?.querySelector('[data-compare-id]');
-      if (btn) {
-        btn.addEventListener('click', () => {
-          const st = state.markers.get(btn.dataset.compareId)?._st;
-          if (st) openCompareWithStation(st);
+      const root = e.popup.getElement();
+      const favBtn = root?.querySelector('[data-fav-id]');
+      if (favBtn) {
+        favBtn.addEventListener('click', () => {
+          const id = favBtn.dataset.favId;
+          const isFav = toggleFavorite(id);
+          favBtn.classList.toggle('active', isFav);
+          favBtn.textContent = isFav ? '★ Favorita' : '☆ Guardar';
         });
       }
     });
@@ -962,6 +1105,79 @@
     state.stats = { nat: summarize(all), byProv };
   }
 
+  function stationIcon(s, p, cls) {
+    const favCls = state.favs.has(s.id) ? ' fav' : '';
+    return L.divIcon({
+      className: 'st-icon',
+      iconSize: null,
+      popupAnchor: [0, -24],
+      html: `<div class="pin ${CLASS_NAMES[cls]}${favCls}"><span class="dot"></span><span class="lbl">${fmtPrice(p)} €</span></div>`,
+    });
+  }
+
+  function toggleFavorite(id) {
+    const sid = String(id);
+    let added = false;
+    if (state.favs.has(sid)) {
+      state.favs.delete(sid);
+    } else {
+      state.favs.add(sid);
+      added = true;
+    }
+    saveFavs();
+    const m = state.markers.get(sid);
+    if (m) m.setIcon(stationIcon(m._st, m._price, m._cls));
+    renderFavorites();
+    updateList();
+    toast(added ? 'Añadida a Mis favoritas' : 'Quitada de Mis favoritas', 2400);
+    return added;
+  }
+
+  function renderFavorites() {
+    const sec = $('#favSection');
+    if (!sec) return;
+    if (!state.favs.size || !state.stations.length) {
+      sec.hidden = true;
+      return;
+    }
+    const key = state.fuel.key;
+    const now = new Date();
+    const byId = new Map();
+    for (const s of state.stations) if (state.favs.has(s.id)) byId.set(s.id, s);
+    const items = [...state.favs].map(id => byId.get(id)).filter(Boolean);
+    if (!items.length) { sec.hidden = true; return; }
+
+    items.sort((a, b) => {
+      const pa = a.prices[key] > 0 ? a.prices[key] : Infinity;
+      const pb = b.prices[key] > 0 ? b.prices[key] : Infinity;
+      return pa - pb || a.rotulo.localeCompare(b.rotulo);
+    });
+
+    sec.hidden = false;
+    $('#favCount').textContent = `${items.length} guardada${items.length === 1 ? '' : 's'}`;
+    $('#favList').innerHTML = items.map((s, i) => {
+      const p = s.prices[key];
+      const m = state.markers.get(s.id);
+      const cls = p > 0 ? CLASS_NAMES[m ? m._cls : 1] : '';
+      const st = getOpenStatus(s, now);
+      const badge = st.state === 'closed'
+        ? '<span class="badge closed">Cerrada</span>'
+        : st.is24h ? '<span class="badge h24">24 h</span>' : '';
+      const bestTag = i === 0 && items.length > 1 && p > 0 ? '<span class="badge good">Más barata hoy</span>' : '';
+      return `<li class="fav-row">
+        <button class="item" type="button" data-id="${esc(s.id)}">
+          <span class="info">
+            <b>★ ${esc(s.rotulo)}</b>
+            <span>${esc(s.dir)} · ${esc(s.loc)}</span>
+            ${(bestTag || badge) ? `<div class="badges">${bestTag}${badge}</div>` : ''}
+          </span>
+          <span class="price ${cls}">${p > 0 ? fmtPrice(p) : '–'}<small>${p > 0 ? state.fuel.unit : 'Sin disp.'}</small></span>
+        </button>
+        <button class="fav-del" type="button" data-unfav-id="${esc(s.id)}" title="Quitar de favoritas" aria-label="Quitar ${esc(s.rotulo)} de favoritas">★</button>
+      </li>`;
+    }).join('');
+  }
+
   function rebuildMarkers() {
     computeStats();
     const key = state.fuel.key;
@@ -971,25 +1187,20 @@
       const p = s.prices[key];
       if (!(p > 0)) continue;
       const cls = refClass(s, p);
-      const icon = L.divIcon({
-        className: 'st-icon',
-        iconSize: null,
-        popupAnchor: [0, -24],
-        html: `<div class="pin ${CLASS_NAMES[cls]}"><span class="dot"></span><span class="lbl">${fmtPrice(p)} €</span></div>`,
-      });
+      const icon = stationIcon(s, p, cls);
       const m = L.marker([s.lat, s.lng], { icon, title: `${s.rotulo} · ${fmtPrice(p)} ${unit}`, riseOnHover: true });
       m._st = s;
       m._price = p;
       m._cls = cls;
-      m.bindPopup(() => popupHtml(s), { maxWidth: 335, minWidth: 255, autoPanPadding: [30, 30] });
+      m.bindPopup(() => popupHtml(s), { maxWidth: 345, minWidth: 260, autoPanPadding: [30, 30] });
       state.markers.set(s.id, m);
     }
     applyFilters();
+    renderFavorites();
     updateLegend();
     updateNationalStats();
     renderProvinceGrid();
     syncFuelSelectors();
-    refreshCalcPricesForFuel();
     if (state.route.data) evaluateStationsOnRoute();
     if (state.bestLastOrigin) {
       state.bestCache = null;
@@ -1000,11 +1211,13 @@
 
   function applyFilters({ fit = false } = {}) {
     const key = state.fuel.key;
+    const now = new Date();
     const vis = [];
     const markers = [];
     for (const s of state.stations) {
       if (!(s.prices[key] > 0)) continue;
       if (state.brand && s.brand !== state.brand) continue;
+      if (state.onlyOpen && !isOpenNow(s, now)) continue;
       if (state.filter && !state.filter.test(s)) continue;
       vis.push(s);
       markers.push(state.markers.get(s.id));
@@ -1017,7 +1230,7 @@
     } else {
       updateList();
     }
-    if (fit && !vis.length) toast(`No hay gasolineras con ${state.fuel.label} ${state.fuel.sub} que coincidan con el filtro`);
+    if (fit && !vis.length) toast(`No hay gasolineras con ${state.fuel.label} ${state.fuel.sub} que coincidan con los filtros`);
   }
 
   function updateLegend() {
@@ -1071,14 +1284,20 @@
       ol.innerHTML = `<li class="empty">No hay gasolineras con ${esc(state.fuel.label)} ${esc(state.fuel.sub)} en esta zona${state.filter || state.brand ? ' con los filtros actuales' : ''}. Mueve o aleja el mapa.</li>`;
       return;
     }
+    const now = new Date();
     ol.innerHTML = top.map((s, i) => {
       const p = s.prices[key];
       const m = state.markers.get(s.id);
       const cls = CLASS_NAMES[m ? m._cls : 1];
       const dist = state.user ? ` · ${fmtKm(haversineKm(state.user, s))}` : '';
+      const st = getOpenStatus(s, now);
+      const star = state.favs.has(s.id) ? '★ ' : '';
+      const statusBadge = st.state === 'closed'
+        ? '<div class="badges"><span class="badge closed">Cerrada</span></div>'
+        : st.is24h ? '<div class="badges"><span class="badge h24">24 h</span></div>' : '';
       return `<li><button class="item" type="button" data-id="${esc(s.id)}">
           <span class="rank">${i + 1}</span>
-          <span class="info"><b>${esc(s.rotulo)}</b><span>${esc(s.dir)} · ${esc(s.loc)}${dist}</span></span>
+          <span class="info"><b>${star}${esc(s.rotulo)}</b><span>${esc(s.dir)} · ${esc(s.loc)}${dist}</span>${statusBadge}</span>
           <span class="price ${cls}">${fmtPrice(p)}<small>${state.fuel.unit}</small></span>
         </button></li>`;
     }).join('');
@@ -1112,6 +1331,11 @@
     }
     const brandLine = s.brand && s.brand !== OTHER_BRAND && norm(s.brand) !== norm(s.rotulo) ? s.brand : '';
     const clockSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+    const openSt = getOpenStatus(s);
+    const openPill = openSt.state !== 'unknown'
+      ? `<div style="margin-bottom:6px"><span class="open-badge ${openSt.state}">${esc(openSt.label)}</span></div>`
+      : '';
+    const isFav = state.favs.has(s.id);
     return `<div class="pop">
       <div class="pop-head">
         <div>
@@ -1120,13 +1344,14 @@
         </div>
         ${p > 0 ? `<div class="pop-price c-${cls}">${fmtPrice(p)}<small>${state.fuel.unit} · ${esc(state.fuel.label)}</small></div>` : ''}
       </div>
+      ${openPill}
       ${dist}
       <div class="pop-addr">${esc(s.dir)}<br>${esc(s.cp)} ${esc(s.loc)}${s.loc && norm(s.loc) !== norm(s.mun) ? ` (${esc(s.mun)})` : ''} · ${esc(s.provName)}</div>
       <div class="pop-hours">${clockSvg}<div>${hours}</div></div>
       <table aria-label="Precios de la estación">${rows}</table>
       <div class="pop-actions">
         <div class="pop-btns">
-          <button type="button" class="btn btn-outline btn-xs" data-compare-id="${esc(s.id)}">¿Compensa?</button>
+          <button type="button" class="fav-star-btn ${isFav ? 'active' : ''}" data-fav-id="${esc(s.id)}">${isFav ? '★ Favorita' : '☆ Guardar'}</button>
           ${routeMapsBtn}
           <a class="btn btn-primary btn-xs" href="${gmaps}" target="_blank" rel="noopener">Cómo llegar ↗</a>
         </div>
@@ -1144,6 +1369,8 @@
       return;
     }
     const target = L.latLng(s.lat, s.lng);
+    // En móvil, al elegir una gasolinera de la lista, pliega el panel para ver el mapa y el popup claros
+    if (isMobile() && sheetState !== 'collapsed') setSheetState('collapsed');
     const open = () => cluster.zoomToShowLayer(m, () => m.openPopup());
     const zoom = Math.max(map.getZoom(), 15);
     if (map.getZoom() >= 15 && map.getBounds().pad(-0.15).contains(target)) {
@@ -1237,7 +1464,6 @@
 
   function clearDetourLine() {
     detourLayer.clearLayers();
-    $('#btnClearDetourLine').hidden = true;
   }
 
   async function drawDetourPath(fromPt, toStation) {
@@ -1251,7 +1477,6 @@
     L.circleMarker([fromPt.lat, fromPt.lng], {
       radius: 6, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1, interactive: false,
     }).addTo(detourLayer);
-    $('#btnClearDetourLine').hidden = false;
     return rd;
   }
 
@@ -1579,148 +1804,15 @@
     toast(`${car.name}: consumo homologado ${car.cons.toFixed(1).replace('.', ',')} L/100 km aplicado`, 3500);
   }
 
-  function refreshCalcPricesForFuel() {
-    if (!state.stats?.nat.n) return;
-    const key = state.fuel.key;
-    if (state.calcStations === 'national') {
-      $('#calcPriceA').value = state.stats.nat.avg.toFixed(3);
-      $('#calcNameA').textContent = `Media nacional (${state.fuel.label})`;
-      $('#calcPriceB').value = state.stats.nat.p33.toFixed(3);
-      $('#calcNameB').textContent = `Estación barata (${state.fuel.label})`;
-      updateCalcVerdict();
-    } else if (state.calcStations && typeof state.calcStations === 'object') {
-      const { a, b } = state.calcStations;
-      if (a && a.prices[key] > 0) $('#calcPriceA').value = a.prices[key].toFixed(3);
-      else $('#calcPriceA').value = state.stats.nat.avg.toFixed(3);
-      if (b && b.prices[key] > 0) $('#calcPriceB').value = b.prices[key].toFixed(3);
-      updateCalcVerdict();
-    }
-  }
-
-  // ---------------------------------------------------------------- SECCIÓN 2: ¿COMPENSA? (Distancia REAL por carretera)
-  function updateCalcVerdict() {
-    const pA = parseNum($('#calcPriceA').value);
-    const pB = parseNum($('#calcPriceB').value);
-    const kmInput = parseNum($('#calcKm').value);
-    const liters = parseNum($('#calcLiters').value);
-    const cons = parseNum($('#calcCons').value);
-    const roundTrip = $('#calcRoundTrip').checked;
-    const wear = $('#calcWear').checked;
-    const box = $('#calcVerdict');
-
-    if (!(pA > 0 && pB > 0 && kmInput >= 0 && liters > 0 && cons > 0)) {
-      box.className = 'verdict';
-      box.innerHTML = '<p class="muted small" style="margin:0">Introduce valores válidos para calcular el ahorro neto.</p>';
-      return;
-    }
-
-    // Si tenemos la distancia exacta por carretera de ida y vuelta desde OSRM, úsala
-    const road = state.calcRoad;
-    const totalKm = roundTrip
-      ? (road ? road.roundTripKm : kmInput * 2)
-      : (road ? road.oneWayKm : kmInput);
-
-    const extraLiters = (totalKm * cons) / 100;
-    const fuelCost = extraLiters * pB;
-    const wearCost = wear ? totalKm * WEAR_EUR_KM : 0;
-    const detourCost = fuelCost + wearCost;
-    const grossSavings = (pA - pB) * liters;
-    const net = grossSavings - detourCost;
-
-    const diff = pA - pB;
-    const minLiters = diff > 0.0001 ? Math.ceil(detourCost / diff) : Infinity;
-    const costPerKm = (cons / 100) * pB + (wear ? WEAR_EUR_KM : 0);
-    const maxKm = diff > 0.0001 && costPerKm > 0 ? (grossSavings / costPerKm) / (roundTrip ? 2 : 1) : 0;
-
-    let cls = 'tie', badge = 'Casi empate', headline = fmtEur(Math.abs(net)), sub = '';
-    const kmLabel = `${totalKm.toFixed(1).replace('.', ',')} km${road && !road.approx ? ' reales por carretera' : ''}`;
-    if (net >= 0.30) {
-      cls = 'yes';
-      badge = 'Sí te compensa desviarte';
-      headline = `Ahorras ${fmtEur(net)}`;
-      sub = `Llenar ${liters} L compensa incluso descontando el combustible del desvío (${kmLabel}).`;
-    } else if (net <= -0.30) {
-      cls = 'no';
-      badge = 'No te compensa';
-      headline = `Pierdes ${fmtEur(Math.abs(net))}`;
-      sub = diff <= 0
-        ? 'La estación con desvío no es más barata que la cercana.'
-        : `El viaje (${kmLabel}) cuesta más que el ahorro en el surtidor.`;
-    } else {
-      headline = net >= 0 ? `+${fmtEur(net)}` : `-${fmtEur(Math.abs(net))}`;
-      sub = `Diferencia mínima en ${kmLabel}; elige la estación que te resulte más cómoda.`;
-    }
-
-    const roadPill = road
-      ? `<span class="badge ${road.approx ? 'warn' : 'blue'}">${road.approx ? 'Estimada' : 'Por carretera'}</span>`
-      : '';
-
-    box.className = `verdict ${cls}`;
-    box.innerHTML = `
-      <div class="verdict-head"><span class="verdict-badge">${badge}</span>${roadPill}</div>
-      <div class="verdict-big">${headline}</div>
-      <p class="verdict-sub">${sub}</p>
-      <div class="verdict-grid">
-        <div class="verdict-cell"><span>Ahorro en surtidor</span><strong>${grossSavings >= 0 ? '+' : ''}${fmtEur(grossSavings)}</strong></div>
-        <div class="verdict-cell"><span>Coste del desvío</span><strong>-${fmtEur(detourCost)} <small class="muted">(${extraLiters.toFixed(2).replace('.', ',')} L)</small></strong></div>
-        <div class="verdict-cell"><span>Mínimo rentable</span><strong>${Number.isFinite(minLiters) ? `Desde ${minLiters} L` : 'Nunca'}</strong></div>
-        <div class="verdict-cell"><span>Máx. desvío rentable</span><strong>${maxKm > 0 ? `Hasta ${maxKm.toFixed(1).replace('.', ',')} km` : '0 km'}</strong></div>
-      </div>`;
-  }
-
-  /** Precarga la calculadora desde un popup usando DISTANCIA REAL POR CARRETERA (OSRM). */
-  async function openCompareWithStation(stB) {
-    const key = state.fuel.key;
-    const pB = stB.prices[key];
-    if (!(pB > 0)) return;
-    const refPt = state.user || map.getCenter();
-
-    let nearest = null, nearestDist = Infinity;
-    for (const s of state.stations) {
-      if (s.id === stB.id || !(s.prices[key] > 0)) continue;
-      const d = haversineKm(refPt, s);
-      if (d < nearestDist) { nearestDist = d; nearest = s; }
-    }
-    const pA = nearest ? nearest.prices[key] : (state.stats?.nat.avg || pB + 0.12);
-
-    state.calcStations = { a: nearest, b: stB };
-    $('#calcPriceA').value = pA.toFixed(3);
-    $('#calcNameA').textContent = nearest ? `${nearest.rotulo} (${nearest.loc})` : 'Media nacional';
-    $('#calcPriceB').value = pB.toFixed(3);
-    $('#calcNameB').textContent = `${stB.rotulo} (${stB.loc})`;
-    $('#calcRoadBadge').className = 'tiny road-tag';
-    $('#calcRoadBadge').textContent = 'Calculando ruta por carretera…';
-    document.querySelector('input[name="calcMode"][value="compare"]').checked = true;
-    toggleCalcMode('compare');
-    switchTab('calc');
-
-    // Calcula ida y vuelta reales por carretera + dibuja el trazado
-    const [matrix, pathData] = await Promise.all([
-      fetchRoadMatrix(refPt, [stB]),
-      drawDetourPath(refPt, stB),
-    ]);
-    const road = matrix[0];
-    // Si la distancia real es 0 (estamos justo en la estación), dejamos mínimo 0.1 km
-    const oneWay = Math.max(0.1, Number(road.oneWayKm.toFixed(1)));
-    const back = Math.max(0.1, Number(road.backKm.toFixed(1)));
-    state.calcRoad = {
-      oneWayKm: oneWay,
-      backKm: back,
-      roundTripKm: Number((oneWay + back).toFixed(1)),
-      oneWayMin: road.oneWayMin,
-      approx: road.approx && pathData.approx,
-    };
-    $('#calcKm').value = oneWay.toFixed(1);
-    $('#calcRoadBadge').className = 'tiny road-tag';
-    $('#calcRoadBadge').textContent = state.calcRoad.approx
-      ? `Estimado: ~${fmtKm(oneWay)} ida`
-      : `Por carretera: ${fmtKm(oneWay)} ida · ${fmtKm(back)} vuelta (${fmtDur(road.oneWayMin)})`;
-    updateCalcVerdict();
-  }
-
-  function toggleCalcMode(mode) {
-    $('#calcCompareView').hidden = mode !== 'compare';
-    $('#calcBestView').hidden = mode !== 'best';
+  // ---------------------------------------------------------------- SECCIÓN 2: ¿COMPENSA? (Mejor opción real por carretera)
+  function clearBestResults() {
+    state.bestCache = null;
+    state.bestLastOrigin = null;
+    bestLayer.clearLayers();
+    clearDetourLine();
+    $('#bestSummary').hidden = true;
+    $('#bestList').innerHTML = '';
+    if ($('#btnClearBest')) $('#btnClearBest').hidden = true;
   }
 
   /** Ranking de coste real total usando DISTANCIAS REALES POR CARRETERA (OSRM Table + caché instantánea). */
@@ -1788,7 +1880,7 @@
 
     const radius = Number($('#bestRadius').value) || 10;
     const key = state.fuel.key;
-    const cacheKey = `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}|${radius}|${key}|${state.brand}`;
+    const cacheKey = `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}|${radius}|${key}|${state.brand}|${state.onlyOpen ? 1 : 0}`;
 
     // Si ya tenemos las distancias por carretera cacheadas para este origen/radio/combustible, recalcula en 0 ms
     if (state.bestCache && state.bestCache.key === cacheKey) {
@@ -1798,10 +1890,12 @@
 
     // 1. Pre-filtro por radio en línea recta
     const inRadius = [];
+    const now = new Date();
     for (const s of state.stations) {
       const p = s.prices[key];
       if (!(p > 0)) continue;
       if (state.brand && s.brand !== state.brand) continue;
+      if (state.onlyOpen && !isOpenNow(s, now)) continue;
       const d = haversineKm(origin, s);
       if (d <= radius) inRadius.push({ s, p, dStraight: d });
     }
@@ -1830,7 +1924,7 @@
     } finally {
       if (reqId === bestReqId) {
         btn.disabled = false;
-        btn.textContent = 'Calcular mejor opción por carretera';
+        btn.textContent = 'Calcular mejor opción';
       }
     }
     if (reqId !== bestReqId) return; // llegó una petición más reciente
@@ -1910,6 +2004,7 @@
     const sum = $('#bestSummary');
     const ol = $('#bestList');
     sum.hidden = false;
+    if ($('#btnClearBest')) $('#btnClearBest').hidden = false;
     sum.innerHTML = `
       <div class="list-title">
         <strong>Mejor opción real (${liters} L · ${cons.toFixed(1).replace('.', ',')} L/100)</strong>
@@ -1919,19 +2014,24 @@
         Desde <strong>${esc(origin.label)}</strong> (${fmtInt(totalInRadius)} en ${radius} km), la más rentable es <strong>${esc(winner.s.rotulo)}</strong> (${fmtEur(winner.totalCost)} totales)${saveVsClosest >= 0.30 ? `, ahorrándote <strong class="c-cheap">${fmtEur(saveVsClosest)}</strong> frente a la más cercana (${esc(closest.s.rotulo)}, ${fmtKm(closest.oneWayKm)}).` : ' — ya es tu opción más rentable.'}
       </p>`;
 
+    const now = new Date();
     ol.innerHTML = list.slice(0, 10).map((it, i) => {
       const mk = state.markers.get(it.s.id);
       const cls = CLASS_NAMES[mk ? mk._cls : 1];
       const save = closest ? closest.totalCost - it.totalCost : 0;
+      const ost = getOpenStatus(it.s, now);
+      const statusTag = ost.state === 'closed' ? '<span class="badge closed">Cerrada</span>'
+        : ost.is24h ? '<span class="badge h24">24 h</span>' : '';
       return `<li><button class="item" type="button" data-id="${esc(it.s.id)}" data-best-item="1">
         <span class="rank">${i + 1}</span>
         <span class="info">
-          <b>${esc(it.s.rotulo)}</b>
+          <b>${state.favs.has(it.s.id) ? '★ ' : ''}${esc(it.s.rotulo)}</b>
           <span>${esc(it.s.dir)} · ${esc(it.s.loc)}</span>
           <div class="badges">
             <span class="badge blue">${fmtKm(it.oneWayKm)} carretera · ${fmtDur(it.oneWayMin)}</span>
             <span class="badge">+${fmtEur(it.detourCost)} viaje</span>
             ${save >= 0.30 ? `<span class="badge good">-${fmtEur(save)} vs cercana</span>` : ''}
+            ${statusTag}
           </div>
         </span>
         <span class="price ${cls}">${fmtEur(it.totalCost)}<small>${fmtPrice(it.p)} ${state.fuel.unit}</small></span>
@@ -2075,11 +2175,13 @@
     const { minLat, maxLat, minLng, maxLng } = rd.bbox;
 
     const matches = [];
+    const now = new Date();
     let sumP = 0;
     for (const s of state.stations) {
       const p = s.prices[key];
       if (!(p > 0)) continue;
       if (state.brand && s.brand !== state.brand) continue;
+      if (state.onlyOpen && !isOpenNow(s, now)) continue;
       if (s.lat < minLat - padLat || s.lat > maxLat + padLat || s.lng < minLng - padLng || s.lng > maxLng + padLng) continue;
       const { distKm, kmAlong } = pointToRoute(s.lat, s.lng, rd.coords, rd.cumKm, rd.cosLat);
       if (distKm <= maxDetour) {
@@ -2168,20 +2270,24 @@
       ol.innerHTML = `<li class="empty">No hay gasolineras con ${esc(state.fuel.label)} en este tramo con un desvío de ${$('#routeMaxDetour').value} km. Prueba a ampliar el desvío.</li>`;
       return;
     }
+    const now = new Date();
     ol.innerHTML = list.slice(0, 15).map((m, i) => {
       const mk = state.markers.get(m.s.id);
       const cls = CLASS_NAMES[mk ? mk._cls : 1];
       const saveBadge = m.savings >= 0.5
         ? `<span class="badge good">Ahorras ${fmtEur(m.savings)}</span>` : '';
+      const ost = getOpenStatus(m.s, now);
+      const statusTag = ost.state === 'closed' ? '<span class="badge closed">Cerrada</span>'
+        : ost.is24h ? '<span class="badge h24">24 h</span>' : '';
       return `<li><button class="item" type="button" data-id="${esc(m.s.id)}">
         <span class="rank">${i + 1}</span>
         <span class="info">
-          <b>${esc(m.s.rotulo)}</b>
+          <b>${state.favs.has(m.s.id) ? '★ ' : ''}${esc(m.s.rotulo)}</b>
           <span>${esc(m.s.loc)} · ${esc(m.s.dir)}</span>
           <div class="badges">
             <span class="badge blue">km ${Math.round(m.kmAlong)}</span>
             <span class="badge">+${fmtKm(m.distKm)} de ruta</span>
-            ${saveBadge}
+            ${saveBadge}${statusTag}
           </div>
         </span>
         <span class="price ${cls}">${fmtPrice(m.p)}<small>${fmtEur(m.netCost)} total</small></span>
@@ -2229,11 +2335,7 @@
     });
     if (tab !== 'route' && state.route.pickTarget) setPickTarget(null);
     $('#panelBody').scrollTop = 0;
-    if ($('#app').classList.contains('panel-collapsed')) {
-      $('#app').classList.remove('panel-collapsed');
-      $('#panelToggle').setAttribute('aria-expanded', 'true');
-      setTimeout(() => map.invalidateSize(), 260);
-    }
+    if (isMobile() && sheetState === 'collapsed') setSheetState('half');
   }
 
   function syncFuelSelectors() {
@@ -2262,7 +2364,7 @@
     if (Number.isFinite(liters) && liters >= 1 && liters <= 500) {
       state.liters = liters;
       changed = true;
-      for (const sel of ['#routeLiters', '#calcLiters', '#bestLiters']) {
+      for (const sel of ['#routeLiters', '#bestLiters']) {
         const el = $(sel);
         if (el && el !== sourceEl && Number(el.value) !== liters) el.value = String(liters);
       }
@@ -2271,7 +2373,7 @@
       state.cons = cons;
       changed = true;
       if (!keepCar) state.carModel = null;
-      for (const sel of ['#routeCons', '#calcCons', '#bestCons']) {
+      for (const sel of ['#routeCons', '#bestCons']) {
         const el = $(sel);
         if (el && el !== sourceEl && Number(el.value) !== cons) el.value = String(cons);
       }
@@ -2279,7 +2381,6 @@
     }
     if (changed) {
       savePrefs();
-      updateCalcVerdict();
       if (state.bestCache) renderBestRealResults({ fit: false });
       if (state.route.data) evaluateStationsOnRoute({ fit: false });
     }
@@ -2402,6 +2503,42 @@
     });
     $('#btnNear').addEventListener('click', locateUser);
 
+    // Filtro rápido "Solo abiertas ahora"
+    const openBtn = $('#btnOpenNow');
+    if (openBtn) {
+      openBtn.addEventListener('click', () => {
+        state.onlyOpen = !state.onlyOpen;
+        openBtn.setAttribute('aria-pressed', String(state.onlyOpen));
+        map.closePopup();
+        applyFilters();
+        if (state.route.data) evaluateStationsOnRoute();
+        if (state.bestLastOrigin) {
+          state.bestCache = null;
+          computeBestRealStations({ fit: false });
+        }
+        toast(state.onlyOpen
+          ? `Solo abiertas ahora (${fmtInt(state.visible.length)} gasolineras)`
+          : `Mostrando todas (${fmtInt(state.visible.length)} gasolineras)`, 2800);
+      });
+    }
+
+    // Lista de Mis favoritas (vuelo + quitar)
+    const favList = $('#favList');
+    if (favList) {
+      favList.addEventListener('click', (e) => {
+        const unfav = e.target.closest('button[data-unfav-id]');
+        if (unfav) {
+          toggleFavorite(unfav.dataset.unfavId);
+          return;
+        }
+        const btn = e.target.closest('button[data-id]');
+        if (!btn) return;
+        const m = state.markers.get(btn.dataset.id);
+        if (m) focusStation(m._st);
+        else toast('Esta gasolinera no ofrece el carburante seleccionado');
+      });
+    }
+
     document.querySelectorAll('input[name="colorRef"]').forEach(r => {
       r.checked = r.value === state.colorRef;
       r.addEventListener('change', () => {
@@ -2496,48 +2633,7 @@
       closeCarModal();
     });
 
-    // ---- Bindings ¿Compensa? ----
-    document.querySelectorAll('input[name="calcMode"]').forEach(r => r.addEventListener('change', () => toggleCalcMode(r.value)));
-    for (const sel of ['#calcPriceA', '#calcPriceB']) {
-      $(sel).addEventListener('input', () => { state.calcStations = null; updateCalcVerdict(); });
-      $(sel).addEventListener('change', () => { state.calcStations = null; updateCalcVerdict(); });
-    }
-    for (const sel of ['#calcRoundTrip', '#calcWear']) {
-      $(sel).addEventListener('change', updateCalcVerdict);
-    }
-    $('#calcKm').addEventListener('input', () => {
-      state.calcRoad = null;
-      $('#calcRoadBadge').className = 'muted tiny';
-      $('#calcRoadBadge').textContent = 'Distancia manual';
-      updateCalcVerdict();
-    });
-    for (const ev of ['input', 'change']) {
-      $('#calcLiters').addEventListener(ev, (e) => syncVehicleInputs(parseNum(e.target.value), NaN, { sourceEl: e.target }));
-      $('#calcCons').addEventListener(ev, (e) => syncVehicleInputs(NaN, parseNum(e.target.value), { sourceEl: e.target }));
-    }
-    $('#btnCalcFillNational').addEventListener('click', () => {
-      if (!state.stats?.nat.n) return;
-      state.calcRoad = null;
-      state.calcStations = 'national';
-      refreshCalcPricesForFuel();
-      $('#calcRoadBadge').className = 'muted tiny';
-      $('#calcRoadBadge').textContent = 'Distancia manual';
-    });
-    $('#btnCalcSwap').addEventListener('click', () => {
-      const a = $('#calcPriceA').value, na = $('#calcNameA').textContent;
-      $('#calcPriceA').value = $('#calcPriceB').value; $('#calcNameA').textContent = $('#calcNameB').textContent;
-      $('#calcPriceB').value = a; $('#calcNameB').textContent = na;
-      if (state.calcStations && typeof state.calcStations === 'object') {
-        state.calcStations = { a: state.calcStations.b, b: state.calcStations.a };
-      } else {
-        state.calcStations = null;
-      }
-      updateCalcVerdict();
-    });
-    $('#btnClearDetourLine').addEventListener('click', clearDetourLine);
-    updateCalcVerdict();
-
-    // ---- Bindings Mejor opción real ----
+    // ---- Bindings ¿Compensa? (Mejor opción real) ----
     attachPlacePicker('#bestOrigin', '#bestOriginSg', (pt) => { state.bestOrigin = pt; });
     $('#btnBestGeo').addEventListener('click', () => {
       requestGeo((lat, lng) => {
@@ -2553,6 +2649,7 @@
       computeBestRealStations({ fit: true });
     });
     $('#btnCalcBest').addEventListener('click', () => computeBestRealStations({ fit: true }));
+    if ($('#btnClearBest')) $('#btnClearBest').addEventListener('click', clearBestResults);
     $('#bestRadius').addEventListener('change', () => state.bestLastOrigin && computeBestRealStations({ fit: true }));
     $('#bestWear').addEventListener('change', () => state.bestCache && renderBestRealResults({ fit: false }));
     for (const ev of ['input', 'change']) {
@@ -2605,23 +2702,186 @@
       }
     });
 
-    // Panel plegable móvil
-    const app = $('#app');
-    const toggle = () => {
-      const collapsed = app.classList.toggle('panel-collapsed');
-      $('#panelToggle').setAttribute('aria-expanded', String(!collapsed));
-      setTimeout(() => map.invalidateSize(), 260);
-    };
-    $('#panelToggle').addEventListener('click', (e) => { e.stopPropagation(); toggle(); });
-    $('.panel-head').addEventListener('click', (e) => {
-      if (e.target.closest('#btnInstall')) return;
-      if (window.matchMedia('(max-width: 820px)').matches) toggle();
-    });
-    window.addEventListener('resize', debounce(() => map.invalidateSize(), 200));
+    // Bottom sheet táctil móvil (arrastrar + tap con 3 posiciones: collapsed / half / full)
+    initMobileSheet();
 
     window.addEventListener('online', () => {
       if (state.source === 'offline') refreshFromNetwork({ manual: false });
     });
+  }
+
+  // ---------------------------------------------------------------- Bottom Sheet táctil móvil
+  const isMobile = () => window.matchMedia('(max-width: 820px)').matches;
+  let sheetState = 'half'; // 'collapsed' | 'half' | 'full'
+  let sheetCurrentY = 0;
+
+  function sheetSnaps() {
+    const panel = $('#panel');
+    const head = $('.panel-head');
+    const ph = panel.offsetHeight || Math.round(window.innerHeight * 0.86);
+    const hh = head.offsetHeight || 64;
+    const collapsed = Math.max(0, ph - hh);
+    const half = Math.max(0, Math.min(collapsed - 80, ph - Math.round(window.innerHeight * 0.54)));
+    return { full: 0, half, collapsed };
+  }
+
+  function setSheetY(y) {
+    sheetCurrentY = y;
+    $('#panel').style.transform = `translateY(${Math.round(y)}px)`;
+  }
+
+  function setSheetState(next) {
+    const app = $('#app');
+    const panel = $('#panel');
+    sheetState = next;
+    if (!isMobile()) {
+      panel.style.transform = '';
+      app.classList.remove('panel-collapsed');
+      return;
+    }
+    const snaps = sheetSnaps();
+    panel.classList.remove('dragging');
+    setSheetY(snaps[next] ?? snaps.half);
+    const isCollapsed = next === 'collapsed';
+    app.classList.toggle('panel-collapsed', isCollapsed);
+    $('#panelToggle').setAttribute('aria-expanded', String(!isCollapsed));
+  }
+
+  function initMobileSheet() {
+    const panel = $('#panel');
+    const head = $('.panel-head');
+    const tabs = $('.tabs-shell');
+    const body = $('#panelBody');
+    const toggleBtn = $('#panelToggle');
+
+    // Inicializar posición en móvil
+    if (isMobile()) setSheetState('half');
+
+    toggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!isMobile()) return;
+      setSheetState(sheetState === 'collapsed' ? 'half' : 'collapsed');
+    });
+
+    // Arrastre fluido en cabecera y barra de pestañas (touch + ratón vía Pointer Events)
+    let drag = null;
+    let suppressNextClick = false;
+
+    const startDrag = (clientY, fromBody = false, captureEl = null, pointerId = null) => {
+      if (!isMobile()) return;
+      const snaps = sheetSnaps();
+      drag = {
+        startY: clientY,
+        startOffset: sheetCurrentY,
+        lastY: clientY,
+        lastT: performance.now(),
+        vy: 0,
+        moved: false,
+        fromBody,
+        captureEl,
+        pointerId,
+        maxY: snaps.collapsed,
+      };
+    };
+
+    const moveDrag = (clientY, preventFn) => {
+      if (!drag) return;
+      const dy = clientY - drag.startY;
+      // Si viene del body scrolleable, solo capturamos cuando tira hacia abajo estando arriba del todo
+      if (drag.fromBody && !drag.moved) {
+        if (dy <= 6 || body.scrollTop > 0) { drag = null; return; }
+      }
+      if (!drag.moved && Math.abs(dy) > 5) {
+        drag.moved = true;
+        panel.classList.add('dragging');
+        if (drag.captureEl && drag.pointerId !== null && drag.captureEl.setPointerCapture) {
+          try { drag.captureEl.setPointerCapture(drag.pointerId); } catch { /* ignore */ }
+        }
+      }
+      if (!drag.moved) return;
+      preventFn && preventFn();
+      const now = performance.now();
+      const dt = Math.max(1, now - drag.lastT);
+      drag.vy = (clientY - drag.lastY) / dt; // px/ms (>0 baja, <0 sube)
+      drag.lastY = clientY;
+      drag.lastT = now;
+      const nextY = Math.max(0, Math.min(drag.maxY, drag.startOffset + dy));
+      setSheetY(nextY);
+    };
+
+    const endDrag = () => {
+      if (!drag) return;
+      const d = drag;
+      drag = null;
+      if (!d.moved) return;
+      suppressNextClick = true;
+      setTimeout(() => { suppressNextClick = false; }, 220);
+
+      const snaps = sheetSnaps();
+      const y = sheetCurrentY;
+      let target;
+      const nearFull = y < snaps.half * 0.45;
+      const nearCollapsed = y > snaps.half + (snaps.collapsed - snaps.half) * 0.55;
+      if (d.vy > 0.35) {
+        // Flick hacia abajo
+        target = d.vy > 0.85 || nearCollapsed || sheetState === 'half' ? 'collapsed' : 'half';
+      } else if (d.vy < -0.35) {
+        // Flick hacia arriba
+        target = d.vy < -0.85 || nearFull || sheetState === 'half' ? 'full' : 'half';
+      } else {
+        // Encajar en el punto más cercano
+        const opts = [['full', snaps.full], ['half', snaps.half], ['collapsed', snaps.collapsed]];
+        opts.sort((a, b) => Math.abs(a[1] - y) - Math.abs(b[1] - y));
+        target = opts[0][0];
+      }
+      setSheetState(target);
+    };
+
+    // Eventos en cabecera y pestañas (el movimiento se sigue en window para no perder gestos rápidos)
+    for (const handle of [head, tabs]) {
+      handle.addEventListener('pointerdown', (e) => {
+        if (!isMobile() || e.button > 0) return;
+        if (e.target.closest('button:not(.tab)')) return;
+        startDrag(e.clientY, false, handle, e.pointerId);
+      });
+    }
+    window.addEventListener('pointermove', (e) => {
+      if (!drag || drag.fromBody) return;
+      moveDrag(e.clientY, () => e.preventDefault());
+    }, { passive: false });
+    window.addEventListener('pointerup', () => { if (drag && !drag.fromBody) endDrag(); });
+    window.addEventListener('pointercancel', () => { if (drag && !drag.fromBody) endDrag(); });
+
+    // Pull-down desde el contenido cuando el scroll está en 0 (táctil)
+    body.addEventListener('touchstart', (e) => {
+      if (!isMobile() || e.touches.length !== 1 || body.scrollTop > 0) return;
+      startDrag(e.touches[0].clientY, true);
+    }, { passive: true });
+    body.addEventListener('touchmove', (e) => {
+      if (!drag || !drag.fromBody || e.touches.length !== 1) return;
+      moveDrag(e.touches[0].clientY, () => { if (e.cancelable) e.preventDefault(); });
+    }, { passive: false });
+    body.addEventListener('touchend', endDrag, { passive: true });
+    body.addEventListener('touchcancel', endDrag, { passive: true });
+
+    // Tap simple en cabecera alterna plegado <-> abierto
+    head.addEventListener('click', (e) => {
+      if (suppressNextClick || !isMobile()) return;
+      if (e.target.closest('#btnInstall, #panelToggle')) return;
+      setSheetState(sheetState === 'collapsed' ? 'half' : 'collapsed');
+    });
+
+    const onViewportChange = () => {
+      if (isMobile()) setSheetState(sheetState);
+      else {
+        panel.style.transform = '';
+        $('#app').classList.remove('panel-collapsed');
+      }
+      map.invalidateSize();
+    };
+    const mq = window.matchMedia('(max-width: 820px)');
+    if (mq.addEventListener) mq.addEventListener('change', onViewportChange);
+    window.addEventListener('resize', debounce(onViewportChange, 150));
   }
 
   // ---------------------------------------------------------------- Estado / Loader
@@ -2683,13 +2943,6 @@
     if (!urlParamsApplied) {
       urlParamsApplied = true;
       applyUrlParams();
-      if (state.stats?.nat.n) {
-        $('#calcPriceA').value = state.stats.nat.avg.toFixed(3);
-        $('#calcNameA').textContent = `Media nacional (${state.fuel.label})`;
-        $('#calcPriceB').value = state.stats.nat.p33.toFixed(3);
-        $('#calcNameB').textContent = 'Estación barata (tercio bajo)';
-        updateCalcVerdict();
-      }
     }
   }
 

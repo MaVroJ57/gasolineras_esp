@@ -1,5 +1,5 @@
 /* Service Worker mínimo para PWA (Gasolineras España) */
-const CACHE = 'gasolineras-shell-v6';
+const CACHE = 'gasolineras-shell-v10';
 const SHELL = [
   './',
   './index.html',
